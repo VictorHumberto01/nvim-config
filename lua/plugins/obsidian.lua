@@ -1,5 +1,8 @@
+local vault_path = vim.env.OBSIDIAN_VAULT or vim.fn.expand("~/Notas")
+
 return {
   "epwalsh/obsidian.nvim",
+  enabled = vim.fn.isdirectory(vault_path) == 1,
   version = "*", -- recommended, use latest release instead of latest commit
   lazy = true,
   ft = "markdown",
@@ -20,10 +23,12 @@ return {
     "nvim-treesitter/nvim-treesitter",
   },
   opts = {
+    -- Deixa o render-markdown.nvim cuidar da aparência do Markdown.
+    ui = { enable = false },
     workspaces = {
       {
         name = "personal",
-        path = "~/Notas",
+        path = vault_path,
       },
     },
     mappings = {

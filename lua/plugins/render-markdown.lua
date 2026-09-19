@@ -1,9 +1,19 @@
 return {
   "MeanderingProgrammer/render-markdown.nvim",
-  dependencies = { "nvim-treesitter/nvim-treesitter", "echasnovski/mini.icons" },
+  dependencies = { "nvim-treesitter/nvim-treesitter", "nvim-mini/mini.icons" },
   ---@module 'render-markdown'
   ---@type render.md.UserConfig
-  opts = {},
+  opts = {
+    -- Aproxima a aparência do editor do Obsidian.
+    preset = "obsidian",
+    enabled = true,
+    yaml = {
+      enabled = true,
+    },
+    heading = {
+      enabled = true,
+    },
+  },
   keys = {
     {
       "<leader>mp",

@@ -36,6 +36,25 @@ local palette = {
   base0F = parsed.colors.color9,
 }
 
+local function get_brightness()
+  if vim.g.wallcolors_brightness ~= nil then
+    local value = tonumber(vim.g.wallcolors_brightness)
+    if value then
+      return value > 2 and (value / 100) or value
+    end
+  end
+  local brightness_file = vim.fn.stdpath("data") .. "/wallcolors_brightness.txt"
+  local bf = io.open(brightness_file, "r")
+  if bf then
+    local value = tonumber(vim.trim(bf:read("*a") or ""))
+    bf:close()
+    if value then
+      return value > 2 and (value / 100) or value
+    end
+  end
+  return 1.0
+end
+
 local function get_saturation()
   if vim.g.wallcolors_saturation ~= nil then
     local s = tonumber(vim.g.wallcolors_saturation)
@@ -128,6 +147,24 @@ local function adjust_saturation(hex, factor)
   s = math.max(0, math.min(1, s * factor))
   local nr, ng, nb = hsl_to_rgb(h, s, l)
   return rgb_to_hex(nr, ng, nb)
+end
+
+local function adjust_brightness(hex, factor)
+  if not hex or type(hex) ~= "string" or not hex:match("^#?[0-9a-fA-F]") then
+    return hex
+  end
+  local r, g, b = hex_to_rgb(hex)
+  local h, s, l = rgb_to_hsl(r, g, b)
+  l = math.max(0, math.min(1, l * factor))
+  local nr, ng, nb = hsl_to_rgb(h, s, l)
+  return rgb_to_hex(nr, ng, nb)
+end
+
+local brightness_factor = get_brightness()
+if brightness_factor ~= 1.0 then
+  for k, v in pairs(palette) do
+    palette[k] = adjust_brightness(v, brightness_factor)
+  end
 end
 
 local sat_factor = get_saturation()

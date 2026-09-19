@@ -54,6 +54,11 @@ return {
           theme = vim.trim(f:read("*a") or "")
           f:close()
         end
+        if theme == "terminal" then
+          pcall(vim.cmd.colorscheme, "terminal")
+          return
+        end
+        vim.o.termguicolors = true
         if not theme or theme == "" then
           local wall_file = vim.fn.stdpath("data") .. "/wallcolors.json"
           if vim.uv.fs_stat(wall_file) then

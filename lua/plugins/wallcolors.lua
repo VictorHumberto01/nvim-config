@@ -67,6 +67,75 @@ function M.apply_wallpaper_file(filepath)
   end
 end
 
+-- Experimental: iTerm2 doesn't support the kitty graphics protocol (no snacks.image
+-- support), so we draw its native inline-image escape (OSC 1337) directly at the
+-- preview window's screen position via nvim_ui_send. This bypasses Neovim's normal
+-- text redraw, so the image can flicker/vanish on unrelated redraws.
+function M.send_iterm2_image(winid, image_path)
+  if not (winid and vim.api.nvim_win_is_valid(winid)) then
+    return
+  end
+
+  local fd = io.open(image_path, "rb")
+  if not fd then
+    return
+  end
+  local data = fd:read("*a")
+  fd:close()
+  if not data or data == "" then
+    return
+  end
+
+  local pos = vim.api.nvim_win_get_position(winid)
+  local width = vim.api.nvim_win_get_width(winid)
+  local height = vim.api.nvim_win_get_height(winid)
+  local b64 = vim.base64.encode(data)
+
+  local move = string.format("\27[%d;%dH", pos[1] + 1, pos[2] + 1)
+  local osc = string.format(
+    "\27]1337;File=inline=1;width=%d;height=%d;preserveAspectRatio=1:%s\7",
+    width,
+    height,
+    b64
+  )
+  vim.api.nvim_ui_send(move .. osc)
+end
+
+-- Neovim's own redraw cycle repaints the (empty) preview buffer shortly after we
+-- inject the image, wiping out everything but a sliver at the top. There's no
+-- reliable "last write wins" point, so we redraw-then-send once the current cycle
+-- settles, and send again shortly after to win any trailing redraw race.
+local iterm2_render_timer = nil
+
+function M.render_iterm2_preview(winid, image_path)
+  if iterm2_render_timer then
+    pcall(function()
+      iterm2_render_timer:stop()
+      iterm2_render_timer:close()
+    end)
+    iterm2_render_timer = nil
+  end
+
+  local function draw()
+    M.send_iterm2_image(winid, image_path)
+  end
+
+  vim.schedule(function()
+    vim.cmd("redraw")
+    draw()
+  end)
+
+  iterm2_render_timer = vim.uv.new_timer()
+  iterm2_render_timer:start(80, 0, function()
+    vim.schedule(draw)
+    if iterm2_render_timer then
+      iterm2_render_timer:stop()
+      iterm2_render_timer:close()
+      iterm2_render_timer = nil
+    end
+  end)
+end
+
 function M.pick_wallpaper()
   vim.ui.input({ prompt = "Wallpaper Directory: ", default = "~/Pictures", completion = "dir" }, function(input_path)
     if not input_path or input_path == "" then
@@ -79,9 +148,66 @@ function M.pick_wallpaper()
       return
     end
 
+    local function resolve_image_path(entry)
+      local image_path = entry.path or entry.filename
+      if not image_path:match("^/") then
+        image_path = vim.fs.joinpath(expanded_path, image_path)
+      end
+      return image_path
+    end
+
+    local has_snacks, snacks = pcall(require, "snacks")
+    local kitty_protocol = has_snacks and snacks.image and snacks.image.supports_terminal()
+    local iterm2 = not kitty_protocol
+      and (os.getenv("TERM_PROGRAM") == "iTerm.app" or os.getenv("LC_TERMINAL") == "iTerm2")
+
+    local image_previewer = false
+    if kitty_protocol then
+      image_previewer = require("telescope.previewers").new_buffer_previewer({
+        title = "Wallpaper Preview",
+        define_preview = function(self, entry)
+          snacks.image.buf.attach(self.state.bufnr, { src = resolve_image_path(entry) })
+        end,
+      })
+    elseif iterm2 then
+      image_previewer = require("telescope.previewers").new_buffer_previewer({
+        title = "Wallpaper Preview",
+        define_preview = function(_, entry, status)
+          local preview_win = status.layout.preview and status.layout.preview.winid
+          M.render_iterm2_preview(preview_win, resolve_image_path(entry))
+        end,
+      })
+    elseif vim.fn.executable("chafa") == 1 then
+      image_previewer = require("telescope.previewers").new_termopen_previewer({
+        cwd = expanded_path,
+        get_command = function(entry, status)
+          local preview_win = status.layout.preview and status.layout.preview.winid
+          local width = 40
+          local height = 20
+          if preview_win and vim.api.nvim_win_is_valid(preview_win) then
+            width = math.max(20, vim.api.nvim_win_get_width(preview_win) - 2)
+            height = math.max(10, vim.api.nvim_win_get_height(preview_win) - 2)
+          end
+
+          return {
+            "sh",
+            "-c",
+            "chafa --format=symbols --colors=full --symbols=block+border+space+half+quad+sextant --size=$1x$2 --animate=off -- \"$3\"; while :; do sleep 3600; done",
+            "telescope-chafa",
+            tostring(width),
+            tostring(height),
+            resolve_image_path(entry),
+          }
+        end,
+      })
+    end
+
     require("telescope.builtin").find_files({
       prompt_title = "Wallpapers (" .. input_path .. ")",
       cwd = expanded_path,
+      -- kitty/ghostty/wezterm: imagem real via snacks.image. iTerm2: OSC 1337 experimental.
+      -- Sem nenhum dos dois, cai para chafa (arte em texto) e, sem chafa, sem preview.
+      previewer = image_previewer,
       attach_mappings = function(prompt_bufnr, map)
         local actions = require("telescope.actions")
         local action_state = require("telescope.actions.state")
@@ -109,6 +235,16 @@ function M.pick_wallpaper()
       end,
     })
   end)
+end
+
+function M.use_terminal_theme()
+  local ok, err = pcall(vim.cmd.colorscheme, "terminal")
+  if not ok then
+    vim.notify("Error applying terminal colors: " .. tostring(err), vim.log.levels.ERROR)
+    return
+  end
+  M.save_current_theme("terminal")
+  vim.notify("Using terminal color palette", vim.log.levels.INFO)
 end
 
 function M.select_standard_theme()
@@ -159,6 +295,64 @@ function M.toggle_theme()
   else
     M.restore_wallpaper()
   end
+end
+
+function M.get_brightness()
+  if vim.g.wallcolors_brightness ~= nil then
+    local value = tonumber(vim.g.wallcolors_brightness)
+    if value then
+      return value > 2 and (value / 100) or value
+    end
+  end
+  local brightness_file = vim.fn.stdpath("data") .. "/wallcolors_brightness.txt"
+  local bf = io.open(brightness_file, "r")
+  if bf then
+    local value = tonumber(vim.trim(bf:read("*a") or ""))
+    bf:close()
+    if value then
+      return value > 2 and (value / 100) or value
+    end
+  end
+  return 1.0
+end
+
+function M.set_brightness(val)
+  local num = tonumber(val)
+  if not num then
+    vim.notify("Invalid brightness value: " .. tostring(val), vim.log.levels.ERROR)
+    return
+  end
+  if num > 2.0 then
+    num = num / 100.0
+  end
+  num = math.max(0.0, math.min(2.0, num))
+
+  vim.g.wallcolors_brightness = num
+  local brightness_file = vim.fn.stdpath("data") .. "/wallcolors_brightness.txt"
+  local bf = io.open(brightness_file, "w")
+  if bf then
+    bf:write(tostring(num) .. "\n")
+    bf:close()
+  end
+
+  local pct = math.floor(num * 100 + 0.5)
+  vim.notify(string.format("Wallpaper brightness set to %d%%", pct), vim.log.levels.INFO)
+
+  if vim.g.colors_name == "wallcolors" then
+    pcall(vim.cmd.colorscheme, "wallcolors")
+  end
+end
+
+function M.adjust_brightness_menu()
+  local current_pct = math.floor(M.get_brightness() * 100 + 0.5)
+  vim.ui.input({
+    prompt = "Enter brightness percentage (0 to 200): ",
+    default = tostring(current_pct),
+  }, function(input)
+    if input and vim.trim(input) ~= "" then
+      M.set_brightness(vim.trim(input):gsub("%%", ""))
+    end
+  end)
 end
 
 function M.get_saturation()
@@ -246,9 +440,12 @@ end
 
 function M.theme_menu()
   local current_sat = math.floor(M.get_saturation() * 100 + 0.5)
+  local current_brightness = math.floor(M.get_brightness() * 100 + 0.5)
   local options = {
     { text = "Select Wallpaper (choose an image)", action = M.pick_wallpaper },
+    { text = string.format("Adjust Brightness (Current: %d%%)", current_brightness), action = M.adjust_brightness_menu },
     { text = string.format("Adjust Color Saturation (Current: %d%%)", current_sat), action = M.adjust_saturation_menu },
+    { text = "Use Terminal Colors", action = M.use_terminal_theme },
     { text = "Choose Default Colorscheme (Nord, Gruvbox, Everforest...)", action = M.select_standard_theme },
     { text = "Reapply Current Wallpaper Colors", action = M.restore_wallpaper },
     { text = "Toggle Wallpaper <-> Default Theme", action = M.toggle_theme },
@@ -270,11 +467,24 @@ end
 local function setup_commands_and_autocmds()
   vim.api.nvim_create_user_command("ThemeMenu", M.theme_menu, { desc = "Theme and Wallpaper Menu" })
   vim.api.nvim_create_user_command("ThemeSelect", M.select_standard_theme, { desc = "Select Default Colorscheme" })
+  vim.api.nvim_create_user_command("ThemeTerminal", M.use_terminal_theme, { desc = "Use terminal color palette" })
   vim.api.nvim_create_user_command("WallpaperSelect", M.pick_wallpaper, { desc = "Select Wallpaper" })
   vim.api.nvim_create_user_command(
     "WallpaperColors",
     M.restore_wallpaper,
     { desc = "Reapply Wallpaper Colors" }
+  )
+  vim.api.nvim_create_user_command(
+    "WallpaperBrightness",
+    function(opts)
+      if opts.args and vim.trim(opts.args) ~= "" then
+        local cleaned = vim.trim(opts.args):gsub("%%", "")
+        M.set_brightness(cleaned)
+      else
+        M.adjust_brightness_menu()
+      end
+    end,
+    { nargs = "?", desc = "Adjust wallpaper brightness (e.g. :WallpaperBrightness 85)" }
   )
   vim.api.nvim_create_user_command(
     "WallpaperSaturation",
@@ -299,6 +509,9 @@ local function setup_commands_and_autocmds()
     callback = function(args)
       local name = args.match or vim.g.colors_name
       if name and name ~= "" and name ~= "minibase16" then
+        if name ~= "terminal" then
+          vim.o.termguicolors = true
+        end
         M.save_current_theme(name)
       end
     end,
@@ -322,6 +535,11 @@ return {
         desc = "Theme / Wallpaper Menu",
       },
       {
+        "<leader>wb",
+        M.adjust_brightness_menu,
+        desc = "Adjust Wallpaper Brightness",
+      },
+      {
         "<leader>ws",
         M.adjust_saturation_menu,
         desc = "Adjust Color Saturation",
@@ -330,6 +548,11 @@ return {
         "<leader>wt",
         M.select_standard_theme,
         desc = "Select Default Colorscheme",
+      },
+      {
+        "<leader>we",
+        M.use_terminal_theme,
+        desc = "Use Terminal Colors",
       },
       {
         "<leader>wp",

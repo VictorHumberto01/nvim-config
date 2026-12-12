@@ -34,37 +34,126 @@ function M.get_last_standard_theme()
   return "nord"
 end
 
-function M.apply_wallpaper_file(filepath)
-  local img2iterm = vim.fn.expand("~/Programs/img2iterm/img2iterm")
-  local cmd = string.format("%s -i %s -json", vim.fn.shellescape(img2iterm), vim.fn.shellescape(filepath))
-  local output = vim.fn.system(cmd)
+local function data_file(name)
+  return vim.fn.stdpath("data") .. "/" .. name
+end
 
-  if vim.v.shell_error ~= 0 then
-    vim.notify("Error generating colors: " .. output, vim.log.levels.ERROR)
-    return
+local function read_file(path)
+  local f = io.open(path, "r")
+  if not f then
+    return nil
   end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
 
-  local ok, parsed = pcall(vim.json.decode, output)
-  if not ok or not parsed or not parsed.background or not parsed.colors then
-    vim.notify("Error parsing JSON: " .. output, vim.log.levels.ERROR)
-    return
-  end
-
-  -- Save output to cache
-  local cache_file = vim.fn.stdpath("data") .. "/wallcolors.json"
-  local f = io.open(cache_file, "w")
+local function write_file(path, content)
+  local f = io.open(path, "w")
   if f then
-    f:write(output)
+    f:write(content)
     f:close()
   end
+end
 
-  -- Apply wallcolors colorscheme
-  local cs_ok, cs_err = pcall(vim.cmd.colorscheme, "wallcolors")
-  if cs_ok then
-    vim.notify("Wallpaper colors applied!", vim.log.levels.INFO)
-  else
-    vim.notify("Error applying wallcolors: " .. tostring(cs_err), vim.log.levels.ERROR)
+function M.img2iterm_bin()
+  local candidates = {
+    vim.fn.exepath("img2iterm"),
+    vim.fn.expand("~/go/bin/img2iterm"),
+    vim.fn.expand("~/Programs/img2iterm/img2iterm"),
+  }
+  for _, bin in ipairs(candidates) do
+    if bin ~= "" and vim.fn.executable(bin) == 1 then
+      return bin
+    end
   end
+end
+
+-- img2iterm prints OSC escape sequences (no JSON): OSC 4;N;#hex for the 16 ANSI
+-- colors, OSC 10 for foreground and OSC 11 for background.
+function M.parse_img2iterm(output)
+  local colors = {}
+  for idx, hex in output:gmatch("\27%]4;(%d+);(#%x%x%x%x%x%x)") do
+    colors["color" .. idx] = hex
+  end
+  local fg = output:match("\27%]10;(#%x%x%x%x%x%x)")
+  local bg = output:match("\27%]11;(#%x%x%x%x%x%x)")
+  if not (fg and bg and colors.color0 and colors.color15) then
+    return nil
+  end
+  return { background = bg, foreground = fg, colors = colors }
+end
+
+-- Run img2iterm (with `-i path`, or on the current macOS wallpaper when path is
+-- nil) and apply the result. `source` is "system" or "file".
+local function run_img2iterm(filepath, opts)
+  opts = opts or {}
+  local bin = M.img2iterm_bin()
+  if not bin then
+    vim.notify("img2iterm not found (go install github.com/.../img2iterm)", vim.log.levels.ERROR)
+    return
+  end
+
+  local cmd = { bin, "-d", tostring(M.get_deviation()) }
+  if filepath then
+    vim.list_extend(cmd, { "-i", filepath })
+  end
+
+  vim.system(cmd, { text = true }, function(res)
+    vim.schedule(function()
+      local output = res.stdout or ""
+      if res.code ~= 0 then
+        local msg = vim.trim(output .. (res.stderr or ""))
+        vim.notify("Error generating colors: " .. msg, vim.log.levels.ERROR)
+        return
+      end
+
+      local parsed = M.parse_img2iterm(output)
+      if not parsed then
+        vim.notify("Error parsing img2iterm output: " .. vim.trim(output), vim.log.levels.ERROR)
+        return
+      end
+
+      local encoded = vim.json.encode(parsed)
+      local changed = read_file(data_file("wallcolors.json")) ~= encoded
+      write_file(data_file("wallcolors.json"), encoded)
+      write_file(data_file("wallcolors_source.txt"), (filepath and "file" or "system") .. "\n")
+      if filepath then
+        write_file(data_file("wallcolors_file.txt"), filepath .. "\n")
+      end
+
+      -- Silent refresh: nothing to do if palette is unchanged and already active
+      if opts.silent and not changed and vim.g.colors_name == "wallcolors" then
+        return
+      end
+
+      local cs_ok, cs_err = pcall(vim.cmd.colorscheme, "wallcolors")
+      if cs_ok then
+        if not opts.silent then
+          vim.notify(
+            filepath and "Wallpaper colors applied!" or "Colors from current macOS wallpaper applied!",
+            vim.log.levels.INFO
+          )
+        end
+      else
+        vim.notify("Error applying wallcolors: " .. tostring(cs_err), vim.log.levels.ERROR)
+      end
+    end)
+  end)
+end
+
+function M.apply_wallpaper_file(filepath)
+  run_img2iterm(filepath)
+end
+
+-- Uses the desktop picture of the main display (img2iterm detects it itself)
+function M.apply_system_wallpaper(opts)
+  run_img2iterm(nil, opts)
+end
+
+-- True when the active palette came from the system wallpaper (not a picked file)
+function M.follows_system_wallpaper()
+  return vim.trim(read_file(data_file("wallcolors_source.txt")) or "") == "system"
 end
 
 -- Experimental: iTerm2 doesn't support the kitty graphics protocol (no snacks.image
@@ -297,6 +386,71 @@ function M.toggle_theme()
   end
 end
 
+-- Max degrees each ANSI color may drift from its standard hue toward the image's
+-- hues (img2iterm -d): 0 = standard hues, 180 = follow the image freely.
+function M.get_deviation()
+  local value = tonumber(vim.trim(read_file(data_file("wallcolors_deviation.txt")) or ""))
+  if value then
+    return math.max(0, math.min(180, value))
+  end
+  return 90
+end
+
+-- Regenerate the palette from the same source (system wallpaper or last file)
+function M.regenerate(opts)
+  if M.follows_system_wallpaper() then
+    M.apply_system_wallpaper(opts)
+    return
+  end
+  local last = vim.trim(read_file(data_file("wallcolors_file.txt")) or "")
+  if last ~= "" and vim.uv.fs_stat(last) then
+    run_img2iterm(last, opts)
+  end
+end
+
+function M.set_deviation(val)
+  local num = tonumber(val)
+  if not num then
+    vim.notify("Invalid deviation value: " .. tostring(val), vim.log.levels.ERROR)
+    return
+  end
+  num = math.max(0, math.min(180, math.floor(num + 0.5)))
+  write_file(data_file("wallcolors_deviation.txt"), tostring(num) .. "\n")
+  vim.notify(string.format("Hue deviation set to %d°", num), vim.log.levels.INFO)
+  M.regenerate()
+end
+
+function M.adjust_deviation_menu()
+  local current = M.get_deviation()
+  local presets = {
+    { text = "90° (Default - colors follow the image)", val = 90 },
+    { text = "0°   (Standard hues: red, green, blue...)", val = 0 },
+    { text = "30° (Mostly standard hues, slight tint)", val = 30 },
+    { text = "60° (Balanced)", val = 60 },
+    { text = "180° (Fully follow the image's hues)", val = 180 },
+    { text = "Custom (enter degrees from 0 to 180)", val = "custom" },
+  }
+  vim.ui.select(presets, {
+    prompt = string.format("Hue Deviation (Current: %d°):", current),
+    format_item = function(item)
+      return item.text
+    end,
+  }, function(choice)
+    if not choice then
+      return
+    end
+    if choice.val == "custom" then
+      vim.ui.input({ prompt = "Enter degrees (0 to 180): ", default = tostring(current) }, function(input)
+        if input and vim.trim(input) ~= "" then
+          M.set_deviation(vim.trim(input))
+        end
+      end)
+    else
+      M.set_deviation(choice.val)
+    end
+  end)
+end
+
 function M.get_brightness()
   if vim.g.wallcolors_brightness ~= nil then
     local value = tonumber(vim.g.wallcolors_brightness)
@@ -442,7 +596,9 @@ function M.theme_menu()
   local current_sat = math.floor(M.get_saturation() * 100 + 0.5)
   local current_brightness = math.floor(M.get_brightness() * 100 + 0.5)
   local options = {
+    { text = "Use Current macOS Wallpaper (auto-detect)", action = M.apply_system_wallpaper },
     { text = "Select Wallpaper (choose an image)", action = M.pick_wallpaper },
+    { text = string.format("Adjust Hue Deviation (Current: %d°)", M.get_deviation()), action = M.adjust_deviation_menu },
     { text = string.format("Adjust Brightness (Current: %d%%)", current_brightness), action = M.adjust_brightness_menu },
     { text = string.format("Adjust Color Saturation (Current: %d%%)", current_sat), action = M.adjust_saturation_menu },
     { text = "Use Terminal Colors", action = M.use_terminal_theme },
@@ -469,6 +625,9 @@ local function setup_commands_and_autocmds()
   vim.api.nvim_create_user_command("ThemeSelect", M.select_standard_theme, { desc = "Select Default Colorscheme" })
   vim.api.nvim_create_user_command("ThemeTerminal", M.use_terminal_theme, { desc = "Use terminal color palette" })
   vim.api.nvim_create_user_command("WallpaperSelect", M.pick_wallpaper, { desc = "Select Wallpaper" })
+  vim.api.nvim_create_user_command("WallpaperCurrent", function()
+    M.apply_system_wallpaper()
+  end, { desc = "Use colors from the current macOS wallpaper" })
   vim.api.nvim_create_user_command(
     "WallpaperColors",
     M.restore_wallpaper,
@@ -498,11 +657,29 @@ local function setup_commands_and_autocmds()
     end,
     { nargs = "?", desc = "Adjust wallpaper color saturation (e.g. :WallpaperSaturation 70)" }
   )
+  vim.api.nvim_create_user_command("WallpaperDeviation", function(opts)
+    if opts.args and vim.trim(opts.args) ~= "" then
+      M.set_deviation(vim.trim(opts.args))
+    else
+      M.adjust_deviation_menu()
+    end
+  end, { nargs = "?", desc = "Max hue deviation 0-180 (e.g. :WallpaperDeviation 30)" })
   vim.api.nvim_create_user_command(
     "WallpaperToggle",
     M.toggle_theme,
     { desc = "Toggle between Wallpaper and Default Theme" }
   )
+
+  -- When following the system wallpaper, pick up wallpaper changes on focus.
+  -- img2iterm caches by wallpaper file + mtime, so this is ~20ms when unchanged.
+  vim.api.nvim_create_autocmd({ "VimEnter", "FocusGained" }, {
+    group = vim.api.nvim_create_augroup("WallColorsFollowSystem", { clear = true }),
+    callback = function()
+      if vim.g.colors_name == "wallcolors" and M.follows_system_wallpaper() then
+        M.apply_system_wallpaper({ silent = true })
+      end
+    end,
+  })
 
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = vim.api.nvim_create_augroup("WallColorsPersistence", { clear = true }),
@@ -543,6 +720,16 @@ return {
         "<leader>ws",
         M.adjust_saturation_menu,
         desc = "Adjust Color Saturation",
+      },
+      {
+        "<leader>wD",
+        M.adjust_deviation_menu,
+        desc = "Adjust Wallpaper Hue Deviation",
+      },
+      {
+        "<leader>wn",
+        M.apply_system_wallpaper,
+        desc = "Use Current macOS Wallpaper",
       },
       {
         "<leader>wt",

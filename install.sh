@@ -10,15 +10,14 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 NVIM_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
 LOCAL_BIN="$HOME/.local/bin"
 LOCAL_OPT="$HOME/.local/opt"
-# Caminho fixo usado em lua/plugins/wallcolors.lua
-IMG2ITERM_DIR="$HOME/Programs/img2iterm"
-IMG2ITERM_REPO="https://github.com/VictorHumberto01/img2iterm.git"
+# Gera as cores a partir do wallpaper (lua/plugins/wallcolors.lua)
+MATIZ_PKG="github.com/VictorHumberto01/matiz@latest"
 
 # Versões mínimas
 NVIM_MIN="0.11.2"       # LazyVim
 TREE_SITTER_MIN="0.26.1" # nvim-treesitter (branch main)
 NODE_MIN="20.0.0"       # LSPs instalados pelo Mason
-GO_MIN="1.24.0"         # gopls e img2iterm
+GO_MIN="1.24.0"         # gopls e matiz
 
 ORIGINAL_PATH="$PATH"
 SUDO=""
@@ -228,15 +227,13 @@ ensure_linux_tools() {
 
 # ---------------------------------------------------------------- comum
 
-install_img2iterm() {
-  [ -x "$IMG2ITERM_DIR/img2iterm" ] && return 0
+# Instala em $(go env GOPATH)/bin, um dos lugares onde wallcolors.lua procura
+install_matiz() {
+  has matiz && return 0
+  [ -x "$(go env GOPATH)/bin/matiz" ] && return 0
 
-  info "Compilando img2iterm (cores a partir do wallpaper)..."
-  if [ ! -d "$IMG2ITERM_DIR" ]; then
-    mkdir -p "$(dirname "$IMG2ITERM_DIR")"
-    GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$IMG2ITERM_REPO" "$IMG2ITERM_DIR" || return 1
-  fi
-  (cd "$IMG2ITERM_DIR" && go build -o img2iterm .)
+  info "Instalando matiz (cores a partir do wallpaper)..."
+  go install "$MATIZ_PKG"
 }
 
 copy_config() {
@@ -276,7 +273,7 @@ main() {
     ensure_linux_tools
   fi
 
-  install_img2iterm || warn "img2iterm não instalado; o tema por wallpaper não vai funcionar."
+  install_matiz || warn "matiz não instalado; o tema por wallpaper não vai funcionar."
 
   copy_config
 

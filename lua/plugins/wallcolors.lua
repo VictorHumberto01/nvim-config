@@ -56,11 +56,10 @@ local function write_file(path, content)
   end
 end
 
-function M.img2iterm_bin()
+function M.matiz_bin()
   local candidates = {
-    vim.fn.exepath("img2iterm"),
-    vim.fn.expand("~/go/bin/img2iterm"),
-    vim.fn.expand("~/Programs/img2iterm/img2iterm"),
+    vim.fn.exepath("matiz"),
+    vim.fn.expand("~/go/bin/matiz"),
   }
   for _, bin in ipairs(candidates) do
     if bin ~= "" and vim.fn.executable(bin) == 1 then
@@ -69,9 +68,9 @@ function M.img2iterm_bin()
   end
 end
 
--- img2iterm prints OSC escape sequences (no JSON): OSC 4;N;#hex for the 16 ANSI
+-- matiz prints OSC escape sequences (no JSON): OSC 4;N;#hex for the 16 ANSI
 -- colors, OSC 10 for foreground and OSC 11 for background.
-function M.parse_img2iterm(output)
+function M.parse_matiz(output)
   local colors = {}
   for idx, hex in output:gmatch("\27%]4;(%d+);(#%x%x%x%x%x%x)") do
     colors["color" .. idx] = hex
@@ -84,13 +83,13 @@ function M.parse_img2iterm(output)
   return { background = bg, foreground = fg, colors = colors }
 end
 
--- Run img2iterm (with `-i path`, or on the current macOS wallpaper when path is
+-- Run matiz (with `-i path`, or on the current macOS wallpaper when path is
 -- nil) and apply the result. `source` is "system" or "file".
-local function run_img2iterm(filepath, opts)
+local function run_matiz(filepath, opts)
   opts = opts or {}
-  local bin = M.img2iterm_bin()
+  local bin = M.matiz_bin()
   if not bin then
-    vim.notify("img2iterm not found (go install github.com/.../img2iterm)", vim.log.levels.ERROR)
+    vim.notify("matiz not found (go install github.com/VictorHumberto01/matiz@latest)", vim.log.levels.ERROR)
     return
   end
 
@@ -108,9 +107,9 @@ local function run_img2iterm(filepath, opts)
         return
       end
 
-      local parsed = M.parse_img2iterm(output)
+      local parsed = M.parse_matiz(output)
       if not parsed then
-        vim.notify("Error parsing img2iterm output: " .. vim.trim(output), vim.log.levels.ERROR)
+        vim.notify("Error parsing matiz output: " .. vim.trim(output), vim.log.levels.ERROR)
         return
       end
 
@@ -143,12 +142,12 @@ local function run_img2iterm(filepath, opts)
 end
 
 function M.apply_wallpaper_file(filepath)
-  run_img2iterm(filepath)
+  run_matiz(filepath)
 end
 
--- Uses the desktop picture of the main display (img2iterm detects it itself)
+-- Uses the desktop picture of the main display (matiz detects it itself)
 function M.apply_system_wallpaper(opts)
-  run_img2iterm(nil, opts)
+  run_matiz(nil, opts)
 end
 
 -- True when the active palette came from the system wallpaper (not a picked file)
@@ -387,7 +386,7 @@ function M.toggle_theme()
 end
 
 -- Max degrees each ANSI color may drift from its standard hue toward the image's
--- hues (img2iterm -d): 0 = standard hues, 180 = follow the image freely.
+-- hues (matiz -d): 0 = standard hues, 180 = follow the image freely.
 function M.get_deviation()
   local value = tonumber(vim.trim(read_file(data_file("wallcolors_deviation.txt")) or ""))
   if value then
@@ -404,7 +403,7 @@ function M.regenerate(opts)
   end
   local last = vim.trim(read_file(data_file("wallcolors_file.txt")) or "")
   if last ~= "" and vim.uv.fs_stat(last) then
-    run_img2iterm(last, opts)
+    run_matiz(last, opts)
   end
 end
 
@@ -671,7 +670,7 @@ local function setup_commands_and_autocmds()
   )
 
   -- When following the system wallpaper, pick up wallpaper changes on focus.
-  -- img2iterm caches by wallpaper file + mtime, so this is ~20ms when unchanged.
+  -- matiz caches by wallpaper file + mtime, so this is ~20ms when unchanged.
   vim.api.nvim_create_autocmd({ "VimEnter", "FocusGained" }, {
     group = vim.api.nvim_create_augroup("WallColorsFollowSystem", { clear = true }),
     callback = function()

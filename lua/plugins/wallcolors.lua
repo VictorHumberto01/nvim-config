@@ -684,7 +684,7 @@ local function setup_commands_and_autocmds()
     group = vim.api.nvim_create_augroup("WallColorsPersistence", { clear = true }),
     callback = function(args)
       local name = args.match or vim.g.colors_name
-      if name and name ~= "" and name ~= "minibase16" then
+      if name and name ~= "" then
         if name ~= "terminal" then
           vim.o.termguicolors = true
         end
@@ -696,8 +696,12 @@ end
 
 return {
   {
-    "nvim-mini/mini.base16",
-    version = false,
+    -- Renders the wallpaper palette (colors/wallcolors.lua) with the same
+    -- roles and code colors as the VS Code and Zed themes
+    "VictorHumberto01/matiz-themes",
+    main = "matiz",
+    lazy = true,
+    opts = {},
   },
   {
     "nvim-telescope/telescope.nvim",

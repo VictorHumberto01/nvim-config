@@ -1,4 +1,7 @@
--- Colorscheme file for wallpaper-generated colors (mini.base16)
+-- Colorscheme file for wallpaper-generated colors. The palette (from the
+-- wallpaper or a picked image, with the brightness and saturation set in the
+-- menu) is rendered by matiz-themes, with the same roles and code colors as
+-- the VS Code and Zed themes
 local cache_file = vim.fn.stdpath("data") .. "/wallcolors.json"
 local f = io.open(cache_file, "r")
 if not f then
@@ -17,24 +20,20 @@ if not ok or not parsed or not parsed.background or not parsed.colors then
   return
 end
 
-local palette = {
-  base00 = parsed.background,
-  base01 = parsed.colors.color0,
-  base02 = parsed.colors.color8,
-  base03 = parsed.colors.color8,
-  base04 = parsed.colors.color7,
-  base05 = parsed.foreground,
-  base06 = parsed.colors.color15,
-  base07 = parsed.colors.color15,
-  base08 = parsed.colors.color1,
-  base09 = parsed.colors.color3,
-  base0A = parsed.colors.color11,
-  base0B = parsed.colors.color2,
-  base0C = parsed.colors.color6,
-  base0D = parsed.colors.color4,
-  base0E = parsed.colors.color5,
-  base0F = parsed.colors.color9,
-}
+local ansi = {}
+for i = 0, 15 do
+  ansi[i + 1] = parsed.colors["color" .. i]
+end
+local palette = { background = parsed.background, foreground = parsed.foreground, ansi = ansi }
+
+-- Applies fn to every color of the palette
+local function map_palette(fn)
+  palette.background = fn(palette.background)
+  palette.foreground = fn(palette.foreground)
+  for i, c in ipairs(palette.ansi) do
+    palette.ansi[i] = fn(c)
+  end
+end
 
 local function get_brightness()
   if vim.g.wallcolors_brightness ~= nil then
@@ -162,16 +161,16 @@ end
 
 local brightness_factor = get_brightness()
 if brightness_factor ~= 1.0 then
-  for k, v in pairs(palette) do
-    palette[k] = adjust_brightness(v, brightness_factor)
-  end
+  map_palette(function(c)
+    return adjust_brightness(c, brightness_factor)
+  end)
 end
 
 local sat_factor = get_saturation()
 if sat_factor ~= 1.0 then
-  for k, v in pairs(palette) do
-    palette[k] = adjust_saturation(v, sat_factor)
-  end
+  map_palette(function(c)
+    return adjust_saturation(c, sat_factor)
+  end)
 end
 
 -- Preserve the wallpaper hue, but keep foreground text readable.
@@ -189,15 +188,15 @@ local function ensure_lightness(hex, minimum)
   return hex
 end
 
-palette.base04 = ensure_lightness(palette.base04, 0.65)
-palette.base05 = ensure_lightness(palette.base05, 0.78)
-palette.base06 = ensure_lightness(palette.base06, 0.84)
-palette.base07 = ensure_lightness(palette.base07, 0.90)
+palette.foreground = ensure_lightness(palette.foreground, 0.78)
+palette.ansi[8] = ensure_lightness(palette.ansi[8], 0.65) -- white (7)
+palette.ansi[16] = ensure_lightness(palette.ansi[16], 0.90) -- bright white (15)
 
-local has_base16, base16 = pcall(require, "mini.base16")
-if has_base16 then
-  base16.setup({ palette = palette })
-  vim.g.colors_name = "wallcolors"
+-- matiz keeps code colors at 4.5:1 contrast against the background, even
+-- after the brightness and saturation adjustments above
+local has_matiz, matiz = pcall(require, "matiz")
+if has_matiz then
+  matiz.apply(palette, { name = "wallcolors" })
 else
-  vim.notify("mini.base16 plugin is required for wallcolors.", vim.log.levels.ERROR)
+  vim.notify("The matiz-themes plugin is required for wallcolors.", vim.log.levels.ERROR)
 end
